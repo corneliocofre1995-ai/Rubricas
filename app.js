@@ -116,23 +116,49 @@ function normSettings(s) {
   const out = { exig: num(s.exig ?? d.exig), min: num(s.min ?? d.min), max: num(s.max ?? d.max), aprob: num(s.aprob ?? d.aprob) };
   return out.exig > 0 && out.exig <= 100 && out.min < out.aprob && out.aprob < out.max ? out : d;
 }
-function normDB(raw) {
-  const out = { version: 3, courses: {}, settings: defaultSettings(), lastExport: null, ui: {} };
-  if (!raw || typeof raw !== 'object') throw new Error('archivo sin datos reconocibles');
-  if (raw.version === 3 && raw.courses && typeof raw.courses === 'object') {
-    Object.entries(raw.courses).forEach(([name, c]) => {
-      out.courses[name] = { students: (Array.isArray(c && c.students) ? c.students : []).map(normStudent).filter(Boolean), template: c && c.template ? normRubric(c.template) : null };
-    });
-    out.settings = normSettings(raw.settings);
-    out.lastExport = raw.lastExport || null;
-    out.ui = raw.ui && typeof raw.ui === 'object' ? { zoom: num(raw.ui.zoom) || 1, course: typeof raw.ui.course === 'string' ? raw.ui.course : null } : {};
-  } else if (raw.folders && typeof raw.folders === 'object') {
-    Object.entries(raw.folders).forEach(([name, list]) => {
-      out.courses[name] = { students: (Array.isArray(list) ? list : []).map(normStudent).filter(Boolean), template: null };
-    });
-  } else throw new Error('no parece un respaldo de rúbricas');
+// Curso → carpetas de rúbrica → alumnos
+function rubricName(r) { return plainText(r && r.title ? r.title.html : '').replace(/\s+/g, ' ').trim() || 'Rúbrica'; }
+function groupToFolders(students, template) {
+  const groups = new Map();
+  students.forEach(s => { const n = rubricName(s.rubric), k = n.toLowerCase(); if (!groups.has(k)) groups.set(k, { name: n, list: [] }); groups.get(k).list.push(s); });
+  const out = [...groups.values()].map(g => {
+    const last = g.list.reduce((a, b) => (b.updatedAt || 0) >= (a.updatedAt || 0) ? b : a);
+    return { id: uid(), name: g.name, orient: last.orient, template: normRubric(clone(last.rubric)), students: g.list };
+  });
+  if (!out.length && template) out.push({ id: uid(), name: rubricName(template), orient: 'portrait', template: normRubric(template), students: [] });
   return out;
 }
+function normFolder(f) {
+  f = f && typeof f === 'object' ? f : {};
+  return { id: String(f.id || uid()), name: String(f.name || '').trim() || 'Rúbrica', orient: f.orient === 'landscape' ? 'landscape' : 'portrait',
+    template: normRubric(f.template), students: (Array.isArray(f.students) ? f.students : []).map(normStudent).filter(Boolean) };
+}
+function normDB(raw) {
+  const out = { version: 4, courses: {}, settings: defaultSettings(), lastExport: null, ui: {} };
+  if (!raw || typeof raw !== 'object') throw new Error('archivo sin datos reconocibles');
+  const ok = raw.courses && typeof raw.courses === 'object';
+  if (raw.version === 4 && ok) {
+    Object.entries(raw.courses).forEach(([name, c]) => { out.courses[name] = { rubrics: (Array.isArray(c && c.rubrics) ? c.rubrics : []).map(normFolder), ...(c && typeof c.lastRid === 'string' ? { lastRid: c.lastRid } : {}) }; });
+  } else if (raw.version === 3 && ok) {
+    Object.entries(raw.courses).forEach(([name, c]) => {
+      const list = (Array.isArray(c && c.students) ? c.students : []).map(normStudent).filter(Boolean);
+      out.courses[name] = { rubrics: groupToFolders(list, c && c.template ? normRubric(c.template) : null) };
+    });
+  } else if (raw.folders && typeof raw.folders === 'object') {
+    Object.entries(raw.folders).forEach(([name, list]) => {
+      out.courses[name] = { rubrics: groupToFolders((Array.isArray(list) ? list : []).map(normStudent).filter(Boolean), null) };
+    });
+  } else throw new Error('no parece un respaldo de rúbricas');
+  if (raw.version >= 3) {
+    out.settings = normSettings(raw.settings);
+    out.lastExport = raw.lastExport || null;
+    const u = raw.ui && typeof raw.ui === 'object' ? raw.ui : {};
+    out.ui = { zoom: num(u.zoom) || 0, course: typeof u.course === 'string' ? u.course : null, rid: typeof u.rid === 'string' ? u.rid : null };
+  }
+  return out;
+}
+const allFolders = () => Object.values(db.courses).flatMap(c => c.rubrics);
+const countStudents = data => Object.values(data.courses).reduce((a, c) => a + c.rubrics.reduce((b, f) => b + f.students.length, 0), 0);
 
 /* ---------- nota ---------- */
 let db;
@@ -170,23 +196,42 @@ async function persist() {
 /* =========================================================
    ESTADO
    ========================================================= */
-let course = null, d = null, dirty = false, savedAt = null;
+let course = null, rid = null, d = null, dirty = false, savedAt = null;
 let editing = false, bulk = false, lastKey = null, curRow = 0, zoom = 1;
 const bulkSel = new Set();
+const openCourses = new Set();
+
+const curCourse = () => (course && db.courses[course]) || null;
+const folder = () => { const c = curCourse(); return c && rid ? c.rubrics.find(f => f.id === rid) || null : null; };
+const sortedStudents = () => [...(folder() ? folder().students : [])].sort((a, b) => byName(a.name, b.name));
+const normName = n => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+// Nombres de todos los alumnos del curso (de todas sus rúbricas)
+function roster(c = curCourse()) {
+  const m = new Map();
+  (c ? c.rubrics : []).forEach(f => f.students.forEach(s => { const k = normName(s.name); if (k && !m.has(k)) m.set(k, s.name.trim()); }));
+  return m;
+}
+function pendingNames() {
+  const f = folder(); if (!f) return [];
+  const done = new Set(f.students.map(s => normName(s.name)));
+  return [...roster().entries()].filter(([k]) => !done.has(k)).map(([, v]) => v).sort(byName);
+}
+function fixSelection() {
+  if (course && !db.courses[course]) course = null;
+  const c = curCourse();
+  if (c && !c.rubrics.some(f => f.id === rid)) rid = c.rubrics.length ? [...c.rubrics].sort((a, b) => byName(a.name, b.name))[0].id : null;
+  if (!c) rid = null;
+  if (course) openCourses.add(course);
+  db.ui.course = course; db.ui.rid = rid;
+}
 
 function blankDraft(rubric, orient) {
   const r = clone(rubric || defaultRubric());
   return { id: null, name: '', date: today(), orient: orient || 'portrait', rubric: r, scores: r.rows.map(() => null) };
 }
-function lastStudent(c) {
-  const list = db.courses[c] ? db.courses[c].students : [];
-  return list.reduce((a, b) => (!a || (b.updatedAt || 0) >= (a.updatedAt || 0)) ? b : a, null);
-}
-function freshDraftFor(c) {
-  const info = c && db.courses[c];
-  if (info && info.template) return blankDraft(info.template, d ? d.orient : 'portrait');
-  const last = c ? lastStudent(c) : null;
-  if (last) return blankDraft(last.rubric, last.orient);
+function freshDraft() {
+  const f = folder();
+  if (f) return blankDraft(f.template, f.orient);
   return blankDraft(d ? d.rubric : null, d ? d.orient : 'portrait');
 }
 let draftTimer;
@@ -194,7 +239,7 @@ function setDirty(v) {
   if (dirty !== v) api.setDirty(v);
   dirty = v; updateStatus();
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => api.saveDraft(JSON.stringify({ course, d: dirty ? d : null, dirty })).catch(() => {}), dirty ? 500 : 0);
+  draftTimer = setTimeout(() => api.saveDraft(JSON.stringify({ course, rid, d: dirty ? d : null, dirty })).catch(() => {}), dirty ? 500 : 0);
 }
 const markDirty = () => setDirty(true);
 
@@ -206,7 +251,6 @@ function getBlk(k) {
   if (p[0] === 'ds') return r.rows[+p[1]] && r.rows[+p[1]].desc[+p[2]];
   return null;
 }
-const sortedStudents = c => [...(db.courses[c] ? db.courses[c].students : [])].sort((a, b) => byName(a.name, b.name));
 
 /* =========================================================
    HOJA (misma función para pantalla y PDF)
@@ -311,35 +355,58 @@ function setZoom(z) {
 /* =========================================================
    PANEL LATERAL Y BARRAS
    ========================================================= */
+const ICON_FOLDER = '<svg viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>';
+const ICON_FOLDER_OPEN = '<svg viewBox="0 0 16 16"><path d="M2 12.5V4.5h4l1.5 1.5H13v1.5"/><path d="M2 12.5l1.8-5h11l-1.8 5z"/></svg>';
+const ICON_RUB = '<svg viewBox="0 0 16 16"><rect x="3" y="2" width="10" height="12" rx="1.5"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>';
 function renderCourses() {
   const box = $('#courseList'); box.innerHTML = '';
   Object.keys(db.courses).sort(byName).forEach(name => {
+    const c = db.courses[name], open = openCourses.has(name);
     const b = document.createElement('button');
-    b.className = 'item' + (name === course ? ' active' : '');
-    b.setAttribute('role', 'option');
-    b.innerHTML = '<svg viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg><span class="n"></span><span class="c"></span>';
+    b.className = 'item course' + (name === course && !rid ? ' active' : '') + (name === course ? ' cur' : '');
+    b.innerHTML = `<span class="chev">${open ? '▾' : '▸'}</span>${open ? ICON_FOLDER_OPEN : ICON_FOLDER}<span class="n"></span><span class="c"></span>`;
     b.querySelector('.n').textContent = name;
-    if (db.courses[name].template) b.querySelector('.n').insertAdjacentHTML('beforeend', ' <span class="star" title="Tiene plantilla">★</span>');
-    b.querySelector('.c').textContent = db.courses[name].students.length;
-    b.onclick = () => selectCourse(name);
-    b.oncontextmenu = e => { e.preventDefault(); selectCourse(name).then(() => courseMenu()); };
+    b.querySelector('.c').textContent = c.rubrics.length;
+    b.title = `${name} · ${plural(c.rubrics.length, 'rúbrica', 'rúbricas')}`;
+    b.onclick = () => toggleCourse(name);
+    b.oncontextmenu = e => { e.preventDefault(); courseMenu(name); };
     box.append(b);
+    if (!open) return;
+    [...c.rubrics].sort((a, b2) => byName(a.name, b2.name)).forEach(f => {
+      const it = document.createElement('button');
+      it.className = 'item sub' + (name === course && f.id === rid ? ' active' : '');
+      it.innerHTML = `${ICON_RUB}<span class="n"></span><span class="c"></span>`;
+      it.querySelector('.n').textContent = f.name;
+      it.querySelector('.c').textContent = f.students.length;
+      it.title = `${f.name} · ${plural(f.students.length, 'alumno evaluado', 'alumnos evaluados')}`;
+      it.onclick = () => selectRubric(name, f.id);
+      it.oncontextmenu = e => { e.preventDefault(); selectRubric(name, f.id).then(ok => ok && rubricMenu()); };
+      box.append(it);
+    });
+    const add = document.createElement('button');
+    add.className = 'item sub add';
+    add.innerHTML = '<svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg><span class="n">Nueva rúbrica</span>';
+    add.onclick = () => newRubric(name);
+    box.append(add);
   });
   $('#courseActions').classList.toggle('on', !!course);
+  $('#cPdf').disabled = !folder(); $('#cTemplate').disabled = !folder();
 }
 function renderStudents() {
   const box = $('#studentList'); box.innerHTML = '';
-  $('#stuHead').textContent = course ? `Alumnos de ${course}` : 'Alumnos';
-  $('#stuCount').textContent = course ? db.courses[course].students.length : '';
-  if (!course) { box.innerHTML = '<div class="empty">Elige un curso para ver y guardar evaluaciones.</div>'; return; }
-  const q = $('#studentSearch').value.trim().toLowerCase();
-  const list = sortedStudents(course).filter(s => !q || s.name.toLowerCase().includes(q));
-  if (!list.length) { box.innerHTML = `<div class="empty">${q ? 'Sin coincidencias.' : 'Aún no hay alumnos en este curso.<br>Escribe un nombre en la ficha, evalúa y presiona <b>Guardar</b>.'}</div>`; return; }
+  const f = folder();
+  $('#stuHead').textContent = f ? f.name : 'Alumnos';
+  $('#stuCount').textContent = f ? f.students.length : '';
+  if (!course) { box.innerHTML = '<div class="empty">Abre un curso y elige una de sus rúbricas.</div>'; return; }
+  if (!f) { box.innerHTML = `<div class="empty">El curso <b>${esc(course)}</b> no tiene rúbricas todavía.<br>Crea una con <b>+ Nueva rúbrica</b>.</div>`; return; }
+  const q = normName($('#studentSearch').value);
+  const list = sortedStudents().filter(s => !q || normName(s.name).includes(q));
+  const pend = pendingNames().filter(n => !q || normName(n).includes(q));
+  if (!list.length && !pend.length) { box.innerHTML = `<div class="empty">${q ? 'Sin coincidencias.' : 'Aún no hay alumnos evaluados con esta rúbrica.<br>Escribe un nombre en la ficha, evalúa y presiona <b>Guardar</b>.'}</div>`; return; }
   list.forEach(s => {
     const c = calc(s.rubric, s.scores);
     const el = document.createElement('button');
     el.className = 'item' + (d && s.id === d.id ? ' active' : '');
-    el.setAttribute('role', 'option');
     el.innerHTML = `<span class="n"></span><span class="g"></span><span class="x" role="button" title="Eliminar evaluación">${ICON_X}</span>`;
     el.querySelector('.n').textContent = s.name;
     el.title = s.name + (s.date ? ' · ' + fmtDate(s.date) : '') + (c.miss ? ` · ${c.miss} sin evaluar` : '');
@@ -347,18 +414,31 @@ function renderStudents() {
     el.onclick = e => { if (e.target.closest('.x')) { deleteStudent(s.id); return; } openStudent(s.id); };
     box.append(el);
   });
+  if (pend.length) {
+    const h = document.createElement('div'); h.className = 'pend-h'; h.textContent = `Por evaluar (${pend.length})`; box.append(h);
+    pend.forEach(n => {
+      const el = document.createElement('button');
+      el.className = 'item pend' + (d && !d.id && normName(d.name) === normName(n) ? ' active' : '');
+      el.innerHTML = '<span class="n"></span><span class="g">—</span>';
+      el.querySelector('.n').textContent = n;
+      el.title = `Evaluar a ${n} con «${f.name}»`;
+      el.onclick = () => newSheet(n);
+      box.append(el);
+    });
+  }
   const act = box.querySelector('.item.active'); if (act) act.scrollIntoView({ block: 'nearest' });
 }
 function renderBackupHint() {
   const days = db.lastExport ? Math.floor((Date.now() - db.lastExport) / 864e5) : null;
-  const total = Object.values(db.courses).reduce((a, c) => a + c.students.length, 0);
+  const total = countStudents(db);
   const el = $('#sbBackup');
   el.classList.toggle('warn', total > 0 && (days === null || days >= 14));
   el.textContent = plural(total, 'evaluación', 'evaluaciones') + ' · ' + (days === null ? 'sin respaldo externo' : days === 0 ? 'respaldo exportado hoy' : `último respaldo hace ${plural(days, 'día', 'días')}`);
-  el.title = 'Las copias automáticas se guardan en el PC. Exporta un respaldo a un pendrive o a la nube de vez en cuando (Archivo → Exportar respaldo).';
+  el.title = 'Las copias automáticas se guardan en este equipo. Exporta un respaldo a un pendrive o a la nube de vez en cuando.';
 }
 function updateStatus() {
-  $('#ctxTitle').textContent = (course || 'Sin curso') + '  ›  ' + (d.id ? (d.name || 'Alumno') : 'Nueva ficha');
+  const f = folder();
+  $('#ctxTitle').textContent = [course || 'Sin curso', ...(f ? [f.name] : []), d.id ? (d.name || 'Alumno') : (d.name.trim() || 'Nueva ficha')].join('  ›  ');
   const st = $('#status');
   st.classList.toggle('dirty', dirty);
   st.textContent = dirty ? '● Cambios sin guardar' : savedAt ? `Guardado a las ${pad(savedAt.getHours())}:${pad(savedAt.getMinutes())}` : (d.id ? 'Sin cambios' : 'Ficha vacía');
@@ -408,136 +488,220 @@ async function guard() {
 /* =========================================================
    CURSOS Y ALUMNOS
    ========================================================= */
-async function selectCourse(name) {
-  if (name === course) return true;
+async function toggleCourse(name) {
+  if (openCourses.has(name) && name === course) { openCourses.delete(name); renderCourses(); return; }
+  openCourses.add(name);
+  if (name !== course) {
+    const c = db.courses[name];
+    const first = c.rubrics.length ? (c.rubrics.find(f => f.id === c.lastRid) || [...c.rubrics].sort((a, b) => byName(a.name, b.name))[0]).id : null;
+    if (!(await selectRubric(name, first))) { openCourses.delete(name); renderCourses(); }
+  } else renderCourses();
+}
+async function selectRubric(name, id) {
+  if (name === course && id === rid) return true;
   if (!(await guard())) return false;
-  course = name; db.ui.course = name; d = freshDraftFor(name); savedAt = null; curRow = 0; bulkSel.clear();
+  course = name; rid = id; openCourses.add(name);
+  if (id && db.courses[name]) db.courses[name].lastRid = id;
+  db.ui.course = course; db.ui.rid = rid;
+  d = freshDraft(); savedAt = null; curRow = 0; bulkSel.clear();
   setDirty(false);
   $('#studentSearch').value = '';
   renderAll();
   return true;
 }
 async function newCourse() {
-  const n = await dialog({ title: 'Nuevo curso', html: '<p>Nombre del curso, por ejemplo «3° A» o «1° Medio».</p>', input: { placeholder: 'Nombre del curso' }, buttons: [CANCEL, { label: 'Crear', value: true, cls: 'primary' }] });
+  const n = await dialog({ title: 'Nuevo curso', html: '<p>Nombre del curso, por ejemplo «3° A» o «1° Medio». Dentro podrás crear las rúbricas.</p>', input: { placeholder: 'Nombre del curso' }, buttons: [CANCEL, { label: 'Crear', value: true, cls: 'primary' }] });
   if (!n) return;
   if (db.courses[n]) return toast('Ya existe un curso con ese nombre', { err: true });
-  db.courses[n] = { students: [], template: null };
-  if (await persist()) { renderCourses(); selectCourse(n); }
+  db.courses[n] = { rubrics: [] };
+  if (await persist()) { await selectRubric(n, null); newRubric(n); }
 }
-async function courseMenu() {
-  if (!course) return toast('Primero elige un curso');
-  const v = await dialog({ title: `Curso ${course}`, html: `<p>${plural(db.courses[course].students.length, 'evaluación guardada', 'evaluaciones guardadas')}.</p>`,
-    buttons: [CANCEL, { label: 'Eliminar curso', value: 'del', cls: 'danger' }, { label: 'Renombrar', value: 'ren', cls: 'primary' }] });
-  if (v === 'ren') renameCourse(); else if (v === 'del') deleteCourse();
+async function courseMenu(name = course) {
+  if (!name) return toast('Primero elige un curso');
+  const c = db.courses[name];
+  const v = await dialog({ title: `Curso ${name}`, html: `<p>${plural(c.rubrics.length, 'rúbrica', 'rúbricas')} · ${plural(c.rubrics.reduce((a, f) => a + f.students.length, 0), 'evaluación', 'evaluaciones')}.</p>`,
+    buttons: [CANCEL, { label: 'Eliminar curso', value: 'del', cls: 'danger' }, { label: 'Renombrar', value: 'ren' }, { label: 'Nueva rúbrica', value: 'new', cls: 'primary' }] });
+  if (v === 'ren') renameCourse(name); else if (v === 'del') deleteCourse(name); else if (v === 'new') newRubric(name);
 }
-async function renameCourse() {
-  if (!course) return toast('Primero elige un curso');
-  const n = await dialog({ title: 'Renombrar curso', input: { value: course }, buttons: [CANCEL, { label: 'Renombrar', value: true, cls: 'primary' }] });
-  if (!n || n === course) return;
+async function renameCourse(name = course) {
+  if (!name) return toast('Primero elige un curso');
+  const n = await dialog({ title: 'Renombrar curso', input: { value: name }, buttons: [CANCEL, { label: 'Renombrar', value: true, cls: 'primary' }] });
+  if (!n || n === name) return;
   if (db.courses[n]) return toast('Ya existe un curso con ese nombre', { err: true });
-  db.courses[n] = db.courses[course]; delete db.courses[course]; course = n; db.ui.course = n;
-  await persist(); renderAll(); toast('Curso renombrado');
+  db.courses[n] = db.courses[name]; delete db.courses[name];
+  if (openCourses.delete(name)) openCourses.add(n);
+  if (course === name) course = n;
+  fixSelection(); await persist(); renderAll(); toast('Curso renombrado');
 }
-async function deleteCourse() {
-  if (!course) return toast('Primero elige un curso');
-  const info = db.courses[course];
-  const ok = await dialog({ title: '¿Eliminar el curso completo?', html: `<p>Se borrarán <b>${plural(info.students.length, 'evaluación', 'evaluaciones')}</b> de <b>${esc(course)}</b>.</p><p>Antes se guarda una copia automática, que puedes restaurar en Archivo → Copias automáticas.</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
+async function deleteCourse(name = course) {
+  if (!name) return toast('Primero elige un curso');
+  const c = db.courses[name], n = c.rubrics.reduce((a, f) => a + f.students.length, 0);
+  const ok = await dialog({ title: '¿Eliminar el curso completo?', html: `<p>Se borrará <b>${esc(name)}</b> con ${plural(c.rubrics.length, 'rúbrica', 'rúbricas')} y ${plural(n, 'evaluación', 'evaluaciones')}.</p><p>Antes se guarda una copia automática (menú ⋯ → Copias automáticas).</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
   if (!ok) return;
+  if (name === course && !(await guard())) return;
   await api.snapshot('antes-de-eliminar-curso');
-  delete db.courses[course]; course = null; db.ui.course = null; d = freshDraftFor(null);
-  setDirty(false); await persist(); renderAll(); toast('Curso eliminado');
+  delete db.courses[name]; openCourses.delete(name);
+  if (name === course) { course = null; rid = null; d = freshDraft(); setDirty(false); }
+  fixSelection(); await persist(); renderAll(); toast('Curso eliminado');
 }
-async function courseTemplate() {
-  if (!course) return toast('Primero elige un curso');
-  const info = db.courses[course];
-  const v = await dialog({ title: 'Plantilla del curso', html: `<p>Guarda la rúbrica que tienes en pantalla (textos, niveles y puntajes, sin la evaluación del alumno) como plantilla de <b>${esc(course)}</b>. Cada ficha nueva de este curso partirá de ella.</p>${info.template ? '<p>Este curso ya tiene una plantilla ★.</p>' : '<p>Sin plantilla, la ficha nueva copia la rúbrica del último alumno guardado.</p>'}`,
-    buttons: [CANCEL, ...(info.template ? [{ label: 'Quitar plantilla', value: 'rm', cls: 'danger' }] : []), { label: 'Guardar como plantilla', value: 'set', cls: 'primary' }] });
-  if (v === 'set') { syncFocused(); info.template = normRubric(clone(d.rubric)); await persist(); renderCourses(); toast('Plantilla guardada'); }
-  if (v === 'rm') { info.template = null; await persist(); renderCourses(); toast('Plantilla quitada'); }
+function rubricOptions(selected) {
+  const opts = ['<option value="">Rúbrica en blanco</option>'];
+  Object.keys(db.courses).sort(byName).forEach(cn => [...db.courses[cn].rubrics].sort((a, b) => byName(a.name, b.name)).forEach(f =>
+    opts.push(`<option value="${esc(f.id)}"${f.id === selected ? ' selected' : ''}>Copiar «${esc(f.name)}» de ${esc(cn)}</option>`)));
+  return opts.join('');
+}
+async function newRubric(name = course) {
+  if (!name) return toast('Primero elige un curso');
+  let src = '';
+  const n = await dialog({ title: `Nueva rúbrica en ${name}`, html: `<p>Ponle un nombre, por ejemplo «Salto largo» o «Test de Cooper».</p><label style="display:block;margin-top:10px;font-size:12px;color:var(--muted)">Partir de</label><select id="srcSel" class="dlg-in" style="border-bottom-width:1px">${rubricOptions('')}</select>`,
+    input: { placeholder: 'Nombre de la rúbrica' }, buttons: [CANCEL, { label: 'Crear', value: true, cls: 'primary' }],
+    onOpen: () => { $('#srcSel').onchange = e => { src = e.target.value; }; } });
+  if (!n) return;
+  const c = db.courses[name];
+  if (c.rubrics.some(f => normName(f.name) === normName(n))) return toast('Ese curso ya tiene una rúbrica con ese nombre', { err: true });
+  const from = src ? allFolders().find(f => f.id === src) : null;
+  const template = from ? clone(from.template) : defaultRubric();
+  if (!from || normName(rubricName(template)) === normName(from.name)) template.title = blk(esc(n.toUpperCase()));
+  const f = { id: uid(), name: n, orient: from ? from.orient : 'portrait', template: normRubric(template), students: [] };
+  c.rubrics.push(f);
+  if (!(await persist())) return;
+  if (await selectRubric(name, f.id)) toast(`Rúbrica «${n}» creada${from ? '' : ' · usa «Editar rúbrica» o «Copiar desde Word» para armarla'}`, { ms: 5000 });
+}
+async function rubricMenu() {
+  const f = folder(); if (!f) return toast('Primero elige una rúbrica');
+  const v = await dialog({ title: `Rúbrica «${f.name}»`, html: `<p>${esc(course)} · ${plural(f.students.length, 'alumno evaluado', 'alumnos evaluados')}.</p>
+    <p><b>Aplicar a todos</b> copia los textos y puntajes de la rúbrica que ves en pantalla a todos los alumnos de esta carpeta, sin cambiar los niveles que les marcaste.</p>`,
+    buttons: [CANCEL, { label: 'Eliminar', value: 'del', cls: 'danger' }, { label: 'Renombrar', value: 'ren' }, { label: 'Copiar a otro curso', value: 'copy' }, { label: 'Aplicar a todos', value: 'apply', cls: 'primary' }] });
+  if (v === 'ren') {
+    const n = await dialog({ title: 'Renombrar rúbrica', input: { value: f.name }, buttons: [CANCEL, { label: 'Renombrar', value: true, cls: 'primary' }] });
+    if (!n || n === f.name) return;
+    if (curCourse().rubrics.some(x => x !== f && normName(x.name) === normName(n))) return toast('Ya hay una rúbrica con ese nombre en el curso', { err: true });
+    f.name = n; await persist(); renderAll(); toast('Rúbrica renombrada');
+  } else if (v === 'copy') {
+    const others = Object.keys(db.courses).filter(k => k !== course).sort(byName);
+    if (!others.length) return toast('Crea primero otro curso', { err: true });
+    let target = others[0];
+    const ok = await dialog({ title: `Copiar «${f.name}» a otro curso`, html: `<p>Se copia la rúbrica (sin alumnos) para usarla en otro curso.</p><select id="tgtSel" class="dlg-in" style="border-bottom-width:1px">${others.map(k => `<option>${esc(k)}</option>`).join('')}</select>`,
+      buttons: [CANCEL, { label: 'Copiar', value: true, cls: 'primary' }], onOpen: () => { $('#tgtSel').onchange = e => { target = e.target.value; }; } });
+    if (!ok) return;
+    syncFocused();
+    const tc = db.courses[target];
+    let nm = f.name; while (tc.rubrics.some(x => normName(x.name) === normName(nm))) nm += ' (copia)';
+    tc.rubrics.push({ id: uid(), name: nm, orient: d.orient, template: normRubric(clone(d.rubric)), students: [] });
+    await persist(); openCourses.add(target); renderCourses();
+    toast(`Copiada a ${target}`, { action: { label: 'Ir', run: () => selectRubric(target, tc.rubrics[tc.rubrics.length - 1].id) } });
+  } else if (v === 'apply') applyToAll();
+  else if (v === 'del') {
+    const ok = await dialog({ title: '¿Eliminar la rúbrica?', html: `<p>Se borrará la carpeta <b>${esc(f.name)}</b> de ${esc(course)} con ${plural(f.students.length, 'evaluación', 'evaluaciones')}.</p><p>Antes se guarda una copia automática.</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
+    if (!ok) return;
+    await api.snapshot('antes-de-eliminar-rubrica');
+    const c = curCourse(); c.rubrics = c.rubrics.filter(x => x !== f);
+    rid = null; fixSelection(); d = freshDraft(); setDirty(false); await persist(); renderAll(); toast('Rúbrica eliminada');
+  }
+}
+async function applyToAll() {
+  syncFocused();
+  const f = folder(); if (!f) return;
+  const r = d.rubric, same = s => s.rubric.rows.length === r.rows.length && s.rubric.levels.length === r.levels.length;
+  const fit = f.students.filter(same), skip = f.students.length - fit.length;
+  const ok = await dialog({ title: 'Aplicar la rúbrica a todos', html: `<p>Se actualizarán ${plural(fit.length, 'alumno', 'alumnos')} de «${esc(f.name)}» con los textos y puntajes de la rúbrica en pantalla. Sus niveles marcados se mantienen, pero la nota puede cambiar si cambiaste puntajes.</p>${skip ? `<p>${plural(skip, 'alumno tiene', 'alumnos tienen')} otra cantidad de criterios o niveles y no se tocarán.</p>` : ''}`, buttons: [CANCEL, { label: 'Aplicar', value: true, cls: 'primary' }] });
+  if (!ok) return;
+  await api.snapshot('antes-de-aplicar-rubrica');
+  fit.forEach(s => { s.rubric = normRubric(clone(r)); s.orient = d.orient; s.updatedAt = Date.now(); });
+  f.template = normRubric(clone(r)); f.orient = d.orient;
+  if (d.id) { const me = f.students.find(s => s.id === d.id); if (me && same(me)) { d.rubric = clone(me.rubric); } }
+  await persist(); renderStudents(); toast(`Rúbrica aplicada a ${plural(fit.length, 'alumno', 'alumnos')}`);
 }
 async function saveStudent() {
   syncFocused();
-  if (!course) {
-    toast('Primero elige o crea un curso en el panel izquierdo', { err: true });
+  const f = folder();
+  if (!f) {
+    toast(course ? 'Crea o elige una rúbrica dentro del curso (+ Nueva rúbrica)' : 'Primero abre un curso y elige una rúbrica', { err: true });
     document.body.classList.remove('side-hidden'); return false;
   }
-  const name = d.name.trim();
+  const name = d.name.trim().replace(/\s+/g, ' ');
   if (!name) { toast('Escribe el nombre del alumno', { err: true }); $('#fName').focus(); return false; }
-  const list = db.courses[course].students;
-  const twin = list.find(s => s.id !== d.id && s.name.trim().toLowerCase() === name.toLowerCase());
+  const twin = f.students.find(s => s.id !== d.id && normName(s.name) === normName(name));
   if (twin) {
-    const v = await dialog({ title: 'Nombre repetido', html: `<p>Ya existe una evaluación de <b>${esc(twin.name)}</b> en ${esc(course)}.</p>`, buttons: [CANCEL, { label: 'Reemplazar la existente', value: 'rep', cls: 'danger' }, { label: 'Guardar como otra', value: 'new', cls: 'primary' }] });
+    const v = await dialog({ title: 'Nombre repetido', html: `<p>Ya existe una evaluación de <b>${esc(twin.name)}</b> en «${esc(f.name)}».</p>`, buttons: [CANCEL, { label: 'Reemplazar la existente', value: 'rep', cls: 'danger' }, { label: 'Guardar como otra', value: 'new', cls: 'primary' }] });
     if (!v) return false;
-    if (v === 'rep') { db.courses[course].students = list.filter(s => s.id !== twin.id); d.id = d.id || twin.id; }
+    if (v === 'rep') { f.students = f.students.filter(s => s.id !== twin.id); d.id = d.id || twin.id; }
   }
   const stu = normStudent({ ...clone(d), id: d.id || uid(), name, updatedAt: Date.now() });
-  const L = db.courses[course].students, idx = L.findIndex(s => s.id === stu.id);
-  if (idx > -1) L[idx] = stu; else L.push(stu);
+  const idx = f.students.findIndex(s => s.id === stu.id);
+  if (idx > -1) f.students[idx] = stu; else f.students.push(stu);
+  f.template = normRubric(clone(stu.rubric)); f.orient = stu.orient;
   if (!(await persist())) return false;
   d = clone(stu); savedAt = new Date(); setDirty(false);
-  renderCourses(); renderStudents(); renderSheet(); updateStatus();
+  renderCourses(); renderStudents(); renderSheet(); updateStatus(); renderBackupHint();
   const miss = stu.scores.filter(s => s == null).length;
   toast(`Guardado: ${stu.name}${miss ? ` · ${plural(miss, 'criterio', 'criterios')} sin evaluar` : ''}`);
   return true;
 }
 async function saveAndNext() {
   const wasNew = !d.id;
-  const ids = sortedStudents(course || '').map(s => s.id);
+  const ids = sortedStudents().map(s => s.id);
   const pos = ids.indexOf(d.id);
   if (!(await saveStudent())) return;
-  if (wasNew || pos === -1 || pos === ids.length - 1) { await newSheet(); return; }
-  await openStudent(ids[pos + 1]);
+  if (!wasNew && pos > -1 && pos < ids.length - 1) { await openStudent(ids[pos + 1]); return; }
+  const pend = pendingNames();
+  await newSheet(pend[0] || '');
 }
 async function openStudent(id) {
   if (d.id === id && !dirty) return;
   if (!(await guard())) return;
-  const s = db.courses[course].students.find(x => x.id === id); if (!s) return;
+  const s = folder() && folder().students.find(x => x.id === id); if (!s) return;
   d = clone(s); savedAt = null; curRow = 0; bulkSel.clear(); setDirty(false);
   renderSheet(); renderStudents(); updateStatus();
 }
 async function stepStudent(dir) {
-  if (!course) return;
-  const ids = sortedStudents(course).map(s => s.id);
+  const ids = sortedStudents().map(s => s.id);
   if (!ids.length) return;
   const pos = ids.indexOf(d.id);
   const next = pos === -1 ? (dir > 0 ? 0 : ids.length - 1) : pos + dir;
   if (next >= 0 && next < ids.length) openStudent(ids[next]);
 }
 async function deleteStudent(id) {
-  const s = db.courses[course].students.find(x => x.id === id); if (!s) return;
-  const ok = await dialog({ title: '¿Eliminar evaluación?', html: `<p>Se eliminará la evaluación de <b>${esc(s.name)}</b> (${esc(course)}).</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
+  const f = folder(); const s = f && f.students.find(x => x.id === id); if (!s) return;
+  const ok = await dialog({ title: '¿Eliminar evaluación?', html: `<p>Se eliminará la evaluación de <b>${esc(s.name)}</b> en «${esc(f.name)}» (${esc(course)}).</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
   if (!ok) return;
-  const backup = clone(s), c = course;
-  db.courses[course].students = db.courses[course].students.filter(x => x.id !== id);
+  const backup = clone(s);
+  f.students = f.students.filter(x => x.id !== id);
   await persist();
   if (d.id === id) { d.id = null; markDirty(); }
-  renderCourses(); renderStudents(); updateStatus();
-  toast(`Se eliminó a ${s.name}`, { action: { label: 'Deshacer', run: async () => { if (db.courses[c]) { db.courses[c].students.push(backup); await persist(); renderCourses(); renderStudents(); toast('Evaluación recuperada'); } } } });
+  renderCourses(); renderStudents(); updateStatus(); renderBackupHint();
+  toast(`Se eliminó a ${s.name}`, { action: { label: 'Deshacer', run: async () => { f.students.push(backup); await persist(); renderCourses(); renderStudents(); renderBackupHint(); toast('Evaluación recuperada'); } } });
 }
-async function newSheet() {
+async function newSheet(name) {
   if (!(await guard())) return;
-  d = freshDraftFor(course); savedAt = null; curRow = 0; bulkSel.clear(); setDirty(false);
+  d = freshDraft(); d.name = typeof name === 'string' ? name : '';
+  savedAt = null; curRow = 0; bulkSel.clear(); setDirty(false);
   renderSheet(); renderStudents(); updateStatus();
-  $('#fName').focus();
+  if (d.name) { if (document.activeElement) document.activeElement.blur(); refreshTotals(); } else $('#fName').focus();
 }
+async function courseTemplate() { rubricMenu(); }
 
 /* ---------- resumen, PDF, impresión ---------- */
 async function courseSummary() {
-  if (!course) return toast('Primero elige un curso');
-  const list = sortedStudents(course);
-  if (!list.length) return toast('El curso no tiene alumnos guardados');
-  const rows = list.map(s => ({ s, c: calc(s.rubric, s.scores) }));
-  const avg = rows.reduce((a, r) => a + round1(r.c.nota), 0) / rows.length;
-  const below = rows.filter(r => round1(r.c.nota) < db.settings.aprob).length;
-  const html = `<p>${plural(rows.length, 'evaluación', 'evaluaciones')} · promedio <b>${fmtNota(avg)}</b> · ${below} bajo ${fmtNota(db.settings.aprob)}. Doble clic en un alumno para abrirlo.</p>
-    <table class="sum"><thead><tr><th>N°</th><th>Alumno</th><th>Fecha</th><th class="r">Logrado</th><th class="r">Ideal</th><th class="r">Nota</th></tr></thead><tbody>
-    ${rows.map((r, i) => `<tr data-id="${esc(r.s.id)}"><td>${i + 1}</td><td>${esc(r.s.name)}${r.c.miss ? ` <small style="color:var(--warn)">(${r.c.miss} sin evaluar)</small>` : ''}</td><td>${esc(fmtDate(r.s.date))}</td><td class="r">${fmtPts(r.c.obt)}</td><td class="r">${fmtPts(r.c.ide)}</td><td class="r" style="font-weight:700;color:${notaColor(r.c.nota)}">${fmtNota(r.c.nota)}</td></tr>`).join('')}
-    </tbody><tfoot><tr><td></td><td>Promedio del curso</td><td></td><td></td><td></td><td class="r">${fmtNota(avg)}</td></tr></tfoot></table>`;
+  const c = curCourse(); if (!c) return toast('Primero elige un curso');
+  const folders = [...c.rubrics].filter(f => f.students.length).sort((a, b) => byName(a.name, b.name));
+  if (!folders.length) return toast('El curso no tiene alumnos evaluados');
+  const names = [...roster().entries()].sort((a, b) => byName(a[1], b[1]));
+  const cell = (f, k) => { const s = f.students.filter(x => normName(x.name) === k).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]; return s ? { s, n: round1(calc(s.rubric, s.scores).nota) } : null; };
+  const rows = names.map(([k, label]) => { const cells = folders.map(f => cell(f, k)); const got = cells.filter(Boolean); return { label, cells, avg: got.length ? got.reduce((a, x) => a + x.n, 0) / got.length : null }; });
+  const colAvg = folders.map((f, j) => { const v = rows.map(r => r.cells[j]).filter(Boolean); return v.length ? v.reduce((a, x) => a + x.n, 0) / v.length : null; });
+  const valid = rows.filter(r => r.avg != null), total = valid.length ? valid.reduce((a, r) => a + round1(r.avg), 0) / valid.length : null;
+  const nc = n => n == null ? '<td class="r" style="color:#bbb">—</td>' : `<td class="r" style="font-weight:700;color:${notaColor(n)}">${fmtNota(n)}</td>`;
+  const html = `<p>${plural(names.length, 'alumno', 'alumnos')} · ${plural(folders.length, 'rúbrica', 'rúbricas')} · promedio del curso <b>${total == null ? '—' : fmtNota(total)}</b>. Doble clic en una nota para abrir la ficha.</p>
+    <div style="overflow:auto"><table class="sum"><thead><tr><th>N°</th><th>Alumno</th>${folders.map(f => `<th class="r">${esc(f.name)}</th>`).join('')}<th class="r">Promedio</th></tr></thead><tbody>
+    ${rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.label)}</td>${r.cells.map((x, j) => x ? `<td class="r" data-rid="${esc(folders[j].id)}" data-id="${esc(x.s.id)}" style="cursor:pointer;font-weight:600;color:${notaColor(x.n)}">${fmtNota(x.n)}</td>` : '<td class="r" style="color:#bbb">—</td>').join('')}${nc(r.avg == null ? null : round1(r.avg))}</tr>`).join('')}
+    </tbody><tfoot><tr><td></td><td>Promedio</td>${colAvg.map(a => `<td class="r">${a == null ? '—' : fmtNota(a)}</td>`).join('')}<td class="r">${total == null ? '—' : fmtNota(total)}</td></tr></tfoot></table></div>`;
   const v = await dialog({ title: `Notas de ${course}`, html, wide: true, buttons: [{ label: 'Cerrar', value: null }, { label: 'Guardar para Excel (CSV)', value: 'csv', cls: 'primary' }],
-    onOpen: close => $('#dlgB').querySelectorAll('tr[data-id]').forEach(tr => tr.ondblclick = () => { close(null); openStudent(tr.dataset.id); }) });
+    onOpen: close => $('#dlgB').querySelectorAll('td[data-id]').forEach(td => td.ondblclick = async () => { close(null); if (await selectRubric(course, td.dataset.rid)) openStudent(td.dataset.id); }) });
   if (v === 'csv') {
     const q = x => `"${String(x).replace(/"/g, '""')}"`;
-    const csv = ['N°;Alumno;Fecha;Logrado;Ideal;Nota', ...rows.map((r, i) => [i + 1, q(r.s.name), fmtDate(r.s.date), fmtPts(r.c.obt), fmtPts(r.c.ide), fmtNota(r.c.nota)].join(';'))].join('\r\n');
+    const csv = [['N°', 'Alumno', ...folders.map(f => q(f.name)), 'Promedio'].join(';'),
+      ...rows.map((r, i) => [i + 1, q(r.label), ...r.cells.map(x => x ? fmtNota(x.n) : ''), r.avg == null ? '' : fmtNota(round1(r.avg))].join(';'))].join('\r\n');
     const p = await api.saveCsv(csv, `Notas ${course}`);
     if (p) toast('Notas guardadas', { action: openAct('Abrir', () => api.openPath(p)) });
   }
@@ -555,19 +719,20 @@ async function pdfCurrent() {
 }
 async function printCurrent() { syncFocused(); await busy('Abriendo impresión…', () => api.print(docHTML([d], d.name || 'Ficha'))); $('#toast').className = ''; }
 async function coursePdf(mode) {
-  if (!course) return toast('Primero elige un curso');
-  const list = sortedStudents(course);
-  if (!list.length) return toast('El curso no tiene alumnos guardados');
+  const f = folder(); if (!f) return toast('Primero elige una rúbrica');
+  const list = sortedStudents();
+  if (!list.length) return toast('Esta rúbrica no tiene alumnos evaluados');
+  const title = `${course} - ${f.name}`;
   if (!mode && WEB) mode = 'one';
   if (!mode) {
-    mode = await dialog({ title: `PDF de ${course}`, html: `<p>${plural(list.length, 'evaluación', 'evaluaciones')}. ¿Cómo quieres guardarlas?</p>`, buttons: [CANCEL, { label: 'Un PDF por alumno', value: 'folder' }, { label: 'Un solo PDF', value: 'one', cls: 'primary' }] });
+    mode = await dialog({ title: `PDF de «${f.name}»`, html: `<p>${plural(list.length, 'evaluación', 'evaluaciones')} de ${esc(course)}. ¿Cómo quieres guardarlas?</p>`, buttons: [CANCEL, { label: 'Un PDF por alumno', value: 'folder' }, { label: 'Un solo PDF', value: 'one', cls: 'primary' }] });
     if (!mode) return;
   }
-  if (mode === 'print') { await busy('Abriendo impresión…', () => api.print(docHTML(list, course))); $('#toast').className = ''; return; }
+  if (mode === 'print') { await busy('Abriendo impresión…', () => api.print(docHTML(list, title))); $('#toast').className = ''; return; }
   const p = mode === 'one'
-    ? await busy(WEB ? 'En la ventana de impresión elige «Guardar como PDF»' : 'Generando PDF del curso…', () => api.savePdf(docHTML(list, course), `Rúbricas ${course}`))
-    : await busy(`Generando ${list.length} PDF…`, () => api.savePdfFolder(list.map(s => ({ name: s.name, html: docHTML([s], s.name) })), course));
-  if (p) toast(mode === 'one' ? 'PDF del curso guardado' : `${list.length} PDF guardados`, { action: openAct('Abrir', () => api.openPath(p)) }); else $('#toast').className = '';
+    ? await busy(WEB ? 'En la ventana de impresión elige «Guardar como PDF»' : 'Generando PDF…', () => api.savePdf(docHTML(list, title), title))
+    : await busy(`Generando ${list.length} PDF…`, () => api.savePdfFolder(list.map(s => ({ name: s.name, html: docHTML([s], s.name) })), title));
+  if (p) toast(mode === 'one' ? 'PDF guardado' : `${list.length} PDF guardados`, { action: openAct('Abrir', () => api.openPath(p)) }); else $('#toast').className = '';
 }
 
 /* ---------- respaldo y copias ---------- */
@@ -583,8 +748,8 @@ async function importDB() {
   if (!text) return;
   let incoming;
   try { incoming = normDB(JSON.parse(text)); } catch (e) { return toast('El archivo no es un respaldo válido: ' + e.message, { err: true }); }
-  const nC = Object.keys(incoming.courses).length, nS = Object.values(incoming.courses).reduce((a, c) => a + c.students.length, 0);
-  const hasData = Object.values(db.courses).some(c => c.students.length);
+  const nC = Object.keys(incoming.courses).length, nS = countStudents(incoming);
+  const hasData = countStudents(db) > 0;
   const v = hasData ? await dialog({ title: 'Importar respaldo', html: `<p>El archivo trae ${plural(nC, 'curso', 'cursos')} y ${plural(nS, 'evaluación', 'evaluaciones')}.</p><p><b>Combinar</b> agrega lo nuevo y actualiza las evaluaciones repetidas. <b>Reemplazar</b> deja solo lo del archivo. En ambos casos antes se guarda una copia automática.</p>`,
     buttons: [CANCEL, { label: 'Reemplazar todo', value: 'rep', cls: 'danger' }, { label: 'Combinar', value: 'merge', cls: 'primary' }] }) : 'rep';
   if (!v) return;
@@ -592,14 +757,17 @@ async function importDB() {
   await api.snapshot('antes-de-importar');
   if (v === 'rep') { incoming.lastExport = db.lastExport; incoming.ui = db.ui; db = incoming; }
   else Object.entries(incoming.courses).forEach(([name, c]) => {
-    const cur = db.courses[name] || (db.courses[name] = { students: [], template: null });
-    c.students.forEach(s => { const i = cur.students.findIndex(x => x.id === s.id); if (i > -1) cur.students[i] = s; else cur.students.push(s); });
-    if (c.template) cur.template = c.template;
+    const cur = db.courses[name] || (db.courses[name] = { rubrics: [] });
+    c.rubrics.forEach(f => {
+      const mine = cur.rubrics.find(x => x.id === f.id) || cur.rubrics.find(x => normName(x.name) === normName(f.name));
+      if (!mine) { cur.rubrics.push(f); return; }
+      f.students.forEach(s => { const i = mine.students.findIndex(x => x.id === s.id); if (i > -1) mine.students[i] = s; else mine.students.push(s); });
+      mine.template = f.template;
+    });
   });
-  if (course && !db.courses[course]) course = null;
-  if (!course) course = Object.keys(db.courses).sort(byName).find(k => db.courses[k].students.length) || null;
-  db.ui.course = course;
-  d = freshDraftFor(course); setDirty(false); await persist(); renderAll();
+  if (!course || !db.courses[course]) course = Object.keys(db.courses).sort(byName).find(k => db.courses[k].rubrics.some(f => f.students.length)) || null;
+  fixSelection();
+  d = freshDraft(); setDirty(false); await persist(); renderAll();
   toast(`Importado: ${plural(nS, 'evaluación', 'evaluaciones')}`);
 }
 async function showSnaps() {
@@ -619,9 +787,9 @@ async function restoreSnap(name) {
   let data;
   try { data = normDB(JSON.parse(await api.readBackup(name))); } catch (e) { return toast('La copia no se pudo leer', { err: true }); }
   await api.snapshot('antes-de-restaurar');
-  data.lastExport = db.lastExport; data.ui = db.ui; db = data; await persist();
-  if (course && !db.courses[course]) course = null;
-  d = freshDraftFor(course); setDirty(false); renderAll(); toast('Copia restaurada');
+  data.lastExport = db.lastExport; data.ui = db.ui; db = data;
+  fixSelection(); await persist();
+  d = freshDraft(); setDirty(false); renderAll(); toast('Copia restaurada');
 }
 
 /* ---------- escala y atajos ---------- */
@@ -827,23 +995,23 @@ $('#oLandscape').onclick = () => { if (d.orient !== 'landscape') { d.orient = 'l
 $('#bSave').onclick = saveStudent;
 $('#bPdf').onclick = pdfCurrent;
 $('#bPrint').onclick = printCurrent;
-$('#bNew').onclick = newSheet;
+$('#bNew').onclick = () => newSheet();
 $('#bNewCourse').onclick = newCourse;
 $('#cSummary').onclick = courseSummary;
 $('#cPdf').onclick = () => coursePdf();
-$('#cTemplate').onclick = courseTemplate;
+$('#cTemplate').onclick = rubricMenu;
 $('#studentSearch').oninput = renderStudents;
 $('#studentSearch').onkeydown = e => { if (e.key === 'Enter') { const first = $('#studentList .item'); if (first) first.click(); } if (e.key === 'Escape') { e.target.value = ''; renderStudents(); e.target.blur(); } };
 $('#zIn').onclick = () => { setZoom(zoom + .1); persist(); };
 $('#zOut').onclick = () => { setZoom(zoom - .1); persist(); };
 
 const commands = {
-  'new': newSheet, 'save': saveStudent, 'save-next': saveAndNext, 'pdf': pdfCurrent, 'print': printCurrent,
+  'new': () => newSheet(), 'save': saveStudent, 'save-next': saveAndNext, 'pdf': pdfCurrent, 'print': printCurrent,
   'word': () => { if (!editing) toggleEdit(); cloneWord(); },
   'export': exportDB, 'import': importDB, 'snaps': showSnaps,
   'edit': toggleEdit, 'search': () => { document.body.classList.remove('side-hidden'); $('#studentSearch').focus(); $('#studentSearch').select(); },
-  'course-new': newCourse, 'course-summary': courseSummary, 'course-pdf': () => coursePdf('one'), 'course-pdfs': () => coursePdf('folder'), 'course-print': () => coursePdf('print'),
-  'course-template': courseTemplate, 'course-rename': renameCourse, 'course-delete': deleteCourse,
+  'course-new': newCourse, 'course-summary': courseSummary, 'course-menu': () => courseMenu(), 'course-pdf': () => coursePdf('one'), 'course-pdfs': () => coursePdf('folder'), 'course-print': () => coursePdf('print'),
+  'course-template': rubricMenu, 'rubric-menu': rubricMenu, 'rubric-new': () => newRubric(), 'course-rename': () => renameCourse(), 'course-delete': () => deleteCourse(),
   'prev': () => stepStudent(-1), 'next': () => stepStudent(1),
   'zoom-in': () => setZoom(zoom + .1), 'zoom-out': () => setZoom(zoom - .1), 'zoom-reset': () => setZoom(1),
   'toggle-side': () => document.body.classList.toggle('side-hidden'),
@@ -862,16 +1030,18 @@ api.onMenu(cmd => { if (commands[cmd]) commands[cmd](); });
   try { db = normDB(boot.text ? JSON.parse(boot.text) : null); }
   catch (e) { db = normDB({ folders: Object.fromEntries(DEFAULT_COURSES.map(c => [c, []])) }); firstRun = !boot.text; }
   zoom = db.ui.zoom || (WEB && innerWidth < 900 ? Math.max(.4, Math.floor((innerWidth - 28) / 840 * 20) / 20) : 1);
-  if (db.ui.course && db.courses[db.ui.course]) course = db.ui.course;
+  course = db.ui.course || null; rid = db.ui.rid || null;
   let draft = null; try { draft = boot.draft ? JSON.parse(boot.draft) : null; } catch (e) {}
+  if (draft && draft.dirty && draft.d && draft.d.rubric && draft.course && db.courses[draft.course]) { course = draft.course; rid = draft.rid || null; }
+  if (!course) course = Object.keys(db.courses).sort(byName).find(k => db.courses[k].rubrics.some(f => f.students.length)) || null;
+  fixSelection();
   if (draft && draft.dirty && draft.d && draft.d.rubric) {
-    if (draft.course && db.courses[draft.course]) course = draft.course;
     const r = normRubric(draft.d.rubric);
     d = { id: draft.d.id || null, name: String(draft.d.name || ''), date: draft.d.date || today(), orient: draft.d.orient === 'landscape' ? 'landscape' : 'portrait', rubric: r, scores: normScores(draft.d.scores, r) };
     renderAll(); setZoom(zoom); setDirty(true);
     toast('Se recuperó una ficha que no alcanzaste a guardar', { ms: 6000 });
   } else {
-    d = freshDraftFor(course);
+    d = freshDraft();
     renderAll(); setZoom(zoom);
   }
   if (boot.recovered) toast(`El archivo de datos estaba dañado y se recuperó desde la copia «${boot.recovered}».`, { err: true, ms: 12000 });

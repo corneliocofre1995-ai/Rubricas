@@ -16,7 +16,7 @@
 <div id="app">
   <aside id="nav">
     <div class="nav-sec">
-      <div class="nav-h"><span>Cursos</span><button class="icon-btn" id="bNewCourse" title="Nuevo curso (Ctrl+Mayús+N)" aria-label="Nuevo curso"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button></div>
+      <div class="nav-h"><span>Cursos y rúbricas</span><button class="icon-btn" id="bNewCourse" title="Nuevo curso (Ctrl+Mayús+N)" aria-label="Nuevo curso"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button></div>
       <div id="courseList" role="listbox" aria-label="Cursos"></div>
     </div>
     <div class="nav-sec grow">
@@ -25,9 +25,9 @@
       <div id="studentList" role="listbox" aria-label="Alumnos"></div>
     </div>
     <div id="courseActions">
-      <button id="cSummary" title="Resumen y notas (Ctrl+R)"><svg viewBox="0 0 16 16"><path d="M3 13V8M7 13V4M11 13V6"/></svg>Notas</button>
-      <button id="cPdf" title="PDF del curso"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>PDF curso</button>
-      <button id="cTemplate" title="Plantilla de rúbrica del curso"><svg viewBox="0 0 16 16"><path d="M8 2l1.8 3.8 4.2.5-3.1 2.8.8 4.1L8 11.2 4.3 13.2l.8-4.1L2 6.3l4.2-.5z"/></svg>Plantilla</button>
+      <button id="cSummary" title="Notas del curso en todas sus rúbricas (Ctrl+R)"><svg viewBox="0 0 16 16"><path d="M3 13V8M7 13V4M11 13V6"/></svg>Notas curso</button>
+      <button id="cPdf" title="PDF de todos los alumnos de esta rúbrica"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>PDF rúbrica</button>
+      <button id="cTemplate" title="Renombrar, copiar a otro curso, aplicar a todos o eliminar"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>Opciones</button>
     </div>
   </aside>
 
@@ -55,11 +55,13 @@
           <button data-cmd="save-next">Guardar y siguiente<kbd>Ctrl+Enter</kbd></button>
           <button data-cmd="prev">Alumno anterior<kbd>Alt+↑</kbd></button>
           <button data-cmd="next">Alumno siguiente<kbd>Alt+↓</kbd></button>
+          <div class="mh">Rúbrica</div>
+          <button data-cmd="rubric-new">Nueva rúbrica en este curso…</button>
+          <button data-cmd="course-pdf">PDF de todos los alumnos de esta rúbrica</button>
+          <button data-cmd="rubric-menu">Renombrar, copiar, aplicar a todos…</button>
           <div class="mh">Curso</div>
-          <button data-cmd="course-new">Nuevo curso…</button>
-          <button data-cmd="course-summary">Resumen y notas<kbd>Ctrl+R</kbd></button>
-          <button data-cmd="course-pdf">PDF o impresión del curso completo</button>
-          <button data-cmd="course-template">Plantilla de rúbrica…</button>
+          <button data-cmd="course-new">Nuevo curso…<kbd>Ctrl+Mayús+N</kbd></button>
+          <button data-cmd="course-summary">Notas del curso<kbd>Ctrl+R</kbd></button>
           <button data-cmd="course-rename">Renombrar curso…</button>
           <button data-cmd="course-delete" class="danger">Eliminar curso…</button>
           <div class="mh">Datos</div>

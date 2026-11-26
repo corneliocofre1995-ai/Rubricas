@@ -176,3 +176,18 @@ kbd{display:inline-block;border:1px solid var(--line-2);border-bottom-width:2px;
   .seg,.tsep,#bPrint{display:none}
   #statusbar{font-size:11px}
 }
+
+/* ---------- árbol curso → rúbricas ---------- */
+#courseList{max-height:46vh}
+.item.course .chev{width:10px;font-size:10px;color:var(--muted);flex:none}
+.item.course.cur{font-weight:600}
+.item.sub{padding-left:34px;font-size:12.5px}
+.item.sub svg{width:14px;height:14px;color:var(--accent)}
+.item.sub.add{color:var(--accent);font-weight:500}
+.item.sub.add svg{color:var(--accent)}
+.item.sub.add .n{flex:1}
+.pend-h{font-size:11px;font-weight:600;color:var(--muted);padding:10px 10px 4px;border-top:1px solid var(--line-2);margin-top:6px}
+.item.pend{color:#777}
+.item.pend .g{color:#bbb}
+.item.pend:hover{color:var(--ink)}
+#courseActions button:disabled{opacity:.4;pointer-events:none}

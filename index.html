@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-src 'self' blob: data:; object-src 'none'">
+<meta name="theme-color" content="#1a73e8">
+<meta name="description" content="Gestor de rúbricas y notas de Educación Física">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>Rúbricas EF</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="nav">
+    <div class="nav-sec">
+      <div class="nav-h"><span>Cursos</span><button class="icon-btn" id="bNewCourse" title="Nuevo curso (Ctrl+Mayús+N)" aria-label="Nuevo curso"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg></button></div>
+      <div id="courseList" role="listbox" aria-label="Cursos"></div>
+    </div>
+    <div class="nav-sec grow">
+      <div class="nav-h"><span id="stuHead">Alumnos</span><span id="stuCount" class="pill"></span></div>
+      <div class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="studentSearch" type="search" placeholder="Buscar alumno  (Ctrl+F)" autocomplete="off"></div>
+      <div id="studentList" role="listbox" aria-label="Alumnos"></div>
+    </div>
+    <div id="courseActions">
+      <button id="cSummary" title="Resumen y notas (Ctrl+R)"><svg viewBox="0 0 16 16"><path d="M3 13V8M7 13V4M11 13V6"/></svg>Notas</button>
+      <button id="cPdf" title="PDF del curso"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>PDF curso</button>
+      <button id="cTemplate" title="Plantilla de rúbrica del curso"><svg viewBox="0 0 16 16"><path d="M8 2l1.8 3.8 4.2.5-3.1 2.8.8 4.1L8 11.2 4.3 13.2l.8-4.1L2 6.3l4.2-.5z"/></svg>Plantilla</button>
+    </div>
+  </aside>
+
+  <section id="center">
+    <header id="toolbar">
+      <button class="tb sq" id="bSide" title="Mostrar u ocultar panel (Ctrl+B)" aria-label="Mostrar u ocultar panel"><svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
+      <div class="ctx"><b id="ctxTitle">Sin curso</b><span id="status">Ficha vacía</span></div>
+      <span class="spacer"></span>
+      <button class="tb" id="bNew" title="Nueva ficha (Alt+N)"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M8 7v5M5.5 9.5h5"/></svg><span>Nueva</span></button>
+      <button class="tb" id="bEdit" title="Editar rúbrica (Ctrl+E)"><svg viewBox="0 0 16 16"><path d="M3 13l1-3 7-7 2 2-7 7z"/><path d="M10 4l2 2"/></svg><span>Editar rúbrica</span></button>
+      <div class="seg" role="group" aria-label="Orientación">
+        <button id="oPortrait" title="Hoja vertical"><svg viewBox="0 0 16 16"><rect x="4.5" y="2" width="7" height="12" rx="1"/></svg></button>
+        <button id="oLandscape" title="Hoja horizontal"><svg viewBox="0 0 16 16"><rect x="2" y="4.5" width="12" height="7" rx="1"/></svg></button>
+      </div>
+      <span class="tsep"></span>
+      <button class="tb" id="bPdf" title="Exportar PDF (Ctrl+Mayús+P)"><svg viewBox="0 0 16 16"><path d="M8 2v8M5 7l3 3 3-3M3 13h10"/></svg><span>PDF</span></button>
+      <button class="tb" id="bPrint" title="Imprimir (Ctrl+P)"><svg viewBox="0 0 16 16"><path d="M4 6V2h8v4M4 11H2.5V6h11v5H12M4 9h8v5H4z"/></svg><span>Imprimir</span></button>
+      <button class="tb accent" id="bSave" title="Guardar (Ctrl+S) · Guardar y siguiente (Ctrl+Enter)"><svg viewBox="0 0 16 16"><path d="M3 2h8l2 2v10H3z"/><path d="M5 2v4h5V2M5 14v-4h6v4"/></svg><span>Guardar</span></button>
+      <div class="more">
+        <button class="tb sq" id="bMore" title="Más opciones" aria-label="Más opciones" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.5" cy="8" r=".6"/></svg></button>
+        <div id="moreMenu" role="menu" hidden>
+          <button data-cmd="install" id="mInstall" hidden><b>Instalar la app en este equipo</b></button>
+          <div class="mh">Alumno</div>
+          <button data-cmd="new">Nueva ficha<kbd>Alt+N</kbd></button>
+          <button data-cmd="save-next">Guardar y siguiente<kbd>Ctrl+Enter</kbd></button>
+          <button data-cmd="prev">Alumno anterior<kbd>Alt+↑</kbd></button>
+          <button data-cmd="next">Alumno siguiente<kbd>Alt+↓</kbd></button>
+          <div class="mh">Curso</div>
+          <button data-cmd="course-new">Nuevo curso…</button>
+          <button data-cmd="course-summary">Resumen y notas<kbd>Ctrl+R</kbd></button>
+          <button data-cmd="course-pdf">PDF o impresión del curso completo</button>
+          <button data-cmd="course-template">Plantilla de rúbrica…</button>
+          <button data-cmd="course-rename">Renombrar curso…</button>
+          <button data-cmd="course-delete" class="danger">Eliminar curso…</button>
+          <div class="mh">Datos</div>
+          <button data-cmd="export">Exportar respaldo</button>
+          <button data-cmd="import">Importar respaldo…</button>
+          <button data-cmd="snaps">Copias automáticas…</button>
+          <button data-cmd="word">Copiar tabla desde Word…</button>
+          <div class="mh">Ayuda</div>
+          <button data-cmd="settings">Escala de notas…</button>
+          <button data-cmd="shortcuts">Atajos de teclado<kbd>F1</kbd></button>
+        </div>
+      </div>
+    </header>
+
+    <div id="formatBar" role="toolbar" aria-label="Formato">
+      <button class="fb" data-fmt="bold" title="Negrita"><b>N</b></button>
+      <button class="fb" data-fmt="italic" title="Cursiva"><i>K</i></button>
+      <button class="fb" data-fmt="underline" title="Subrayado"><u>S</u></button>
+      <span class="tsep"></span>
+      <button class="fb" data-fmt="align" data-v="left" title="Izquierda"><svg viewBox="0 0 16 16"><path d="M2 4h12M2 7h8M2 10h12M2 13h8"/></svg></button>
+      <button class="fb" data-fmt="align" data-v="center" title="Centrar"><svg viewBox="0 0 16 16"><path d="M2 4h12M4 7h8M2 10h12M4 13h8"/></svg></button>
+      <button class="fb" data-fmt="align" data-v="right" title="Derecha"><svg viewBox="0 0 16 16"><path d="M2 4h12M6 7h8M2 10h12M6 13h8"/></svg></button>
+      <button class="fb" data-fmt="align" data-v="justify" title="Justificar"><svg viewBox="0 0 16 16"><path d="M2 4h12M2 7h12M2 10h12M2 13h12"/></svg></button>
+      <span class="tsep"></span>
+      <select id="selSize" title="Tamaño de letra"><option value="">Tamaño</option><option>8px</option><option>9px</option><option>10px</option><option>11px</option><option>12px</option><option>14px</option><option>18px</option><option>24px</option></select>
+      <select id="selLH" title="Interlineado"><option value="">Interlineado</option><option>1</option><option>1.15</option><option>1.5</option><option>2</option></select>
+      <button class="fb wide" data-fmt="clear" title="Quitar formato">Limpiar</button>
+      <span class="tsep"></span>
+      <button class="fb wide" id="bBulk" title="Marca varias celdas y aplica formato a todas">Modo grupal</button>
+      <button class="fb wide" id="bWord" title="Copiar tabla desde un Word">Copiar desde Word</button>
+      <span class="spacer"></span>
+      <span id="fmtHint"></span>
+    </div>
+
+    <div id="canvas"><div id="sheetWrap"></div></div>
+
+    <footer id="statusbar">
+      <span id="sbHint">Clic o teclas 1–4 para elegir nivel · ↑ ↓ cambiar criterio · Ctrl+Enter guardar y siguiente</span>
+      <span class="spacer"></span>
+      <span id="sbBackup"></span>
+      <span class="zoom"><button id="zOut" title="Alejar">−</button><span id="zVal">100%</span><button id="zIn" title="Acercar">+</button></span>
+    </footer>
+  </section>
+</div>
+
+<dialog id="dlg"><div class="dlg-h" id="dlgT"></div><div class="dlg-b" id="dlgB"></div><div class="dlg-f" id="dlgF"></div></dialog>
+<div id="toast" role="status" aria-live="polite"><span id="toastMsg"></span><button id="toastAct" hidden></button></div>
+
+<script src="web-api.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -131,7 +131,8 @@ function groupToFolders(students, template) {
 function normFolder(f) {
   f = f && typeof f === 'object' ? f : {};
   return { id: String(f.id || uid()), name: String(f.name || '').trim() || 'Rúbrica', orient: f.orient === 'landscape' ? 'landscape' : 'portrait',
-    template: normRubric(f.template), students: (Array.isArray(f.students) ? f.students : []).map(normStudent).filter(Boolean) };
+    template: normRubric(f.template), students: (Array.isArray(f.students) ? f.students : []).map(normStudent).filter(Boolean),
+    excluded: (Array.isArray(f.excluded) ? f.excluded.filter(x => typeof x === 'string') : []) };
 }
 // Lista de alumnos pegada (desde Excel, Word o texto): un nombre por línea
 function cleanRoster(list) {
@@ -153,7 +154,7 @@ function normDB(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('archivo sin datos reconocibles');
   const ok = raw.courses && typeof raw.courses === 'object';
   if (raw.version === 4 && ok) {
-    Object.entries(raw.courses).forEach(([name, c]) => { out.courses[name] = { rubrics: (Array.isArray(c && c.rubrics) ? c.rubrics : []).map(normFolder), roster: cleanRoster(c && c.roster), ...(c && typeof c.lastRid === 'string' ? { lastRid: c.lastRid } : {}) }; });
+    Object.entries(raw.courses).forEach(([name, c]) => { out.courses[name] = { rubrics: (Array.isArray(c && c.rubrics) ? c.rubrics : []).map(normFolder), roster: cleanRoster(c && c.roster), hidden: (Array.isArray((c && c.hidden)) ? (c && c.hidden).filter(x => typeof x === 'string') : []), ...(c && typeof c.lastRid === 'string' ? { lastRid: c.lastRid } : {}) }; });
   } else if (raw.version === 3 && ok) {
     Object.entries(raw.courses).forEach(([name, c]) => {
       const list = (Array.isArray(c && c.students) ? c.students : []).map(normStudent).filter(Boolean);
@@ -243,11 +244,12 @@ function roster(c = curCourse()) {
   const m = new Map();
   (c && c.roster ? c.roster : []).forEach(n => { const k = normName(n); if (k && !m.has(k)) m.set(k, n); });
   (c ? c.rubrics : []).forEach(f => f.students.forEach(s => { const k = normName(s.name); if (k && !m.has(k)) m.set(k, s.name.trim()); }));
+  (c && c.hidden ? c.hidden : []).forEach(k => m.delete(k));
   return m;
 }
 function pendingNames() {
   const f = folder(); if (!f) return [];
-  const done = new Set(f.students.map(s => normName(s.name)));
+  const done = new Set([...f.students.map(s => normName(s.name)), ...(f.excluded || [])]);
   return [...roster().entries()].filter(([k]) => !done.has(k)).map(([, v]) => v).sort(byStudent);
 }
 function blankStudent(f, name) {
@@ -256,7 +258,7 @@ function blankStudent(f, name) {
 }
 // Crea fichas vacías (con nombre) para los alumnos del curso que falten en la rúbrica
 function fillFolder(f, c = curCourse()) {
-  const have = new Set(f.students.map(s => normName(s.name)));
+  const have = new Set([...f.students.map(s => normName(s.name)), ...(f.excluded || [])]);
   const add = [...roster(c).entries()].filter(([k]) => !have.has(k)).map(([, n]) => blankStudent(f, n));
   f.students.push(...add);
   return add.length;
@@ -584,6 +586,9 @@ async function rosterDlg(name = course) {
     } });
   if (!ok) return;
   c.roster = cleanRoster(text);
+  const listed = new Set(c.roster.map(normName));
+  c.hidden = (c.hidden || []).filter(k => !listed.has(k));
+  c.rubrics.forEach(f => { f.excluded = (f.excluded || []).filter(k => !listed.has(k)); });
   let added = 0; c.rubrics.forEach(f => { added += fillFolder(f, c); });
   await persist(); renderCourses(); renderStudents();
   toast(`Lista guardada: ${plural(c.roster.length, 'alumno', 'alumnos')}${added ? ` · ${plural(added, 'ficha nueva', 'fichas nuevas')} en las rúbricas` : ''}`);
@@ -740,15 +745,37 @@ async function stepStudent(dir) {
   if (next >= 0 && next < ids.length) openStudent(ids[next]);
 }
 async function deleteStudent(id) {
-  const f = folder(); const s = f && f.students.find(x => x.id === id); if (!s) return;
-  const ok = await dialog({ title: '¿Eliminar evaluación?', html: `<p>Se eliminará la evaluación de <b>${esc(s.name)}</b> en «${esc(f.name)}» (${esc(course)}).</p>`, buttons: [CANCEL, { label: 'Eliminar', value: true, cls: 'danger fill' }] });
-  if (!ok) return;
-  const backup = clone(s);
+  const f = folder(), c = curCourse(); const s = f && f.students.find(x => x.id === id); if (!s) return;
+  const k = normName(s.name);
+  const others = c.rubrics.filter(x => x !== f && x.students.some(y => normName(y.name) === k && !isBlank(y))).length;
+  const v = await dialog({ title: `¿Quitar a ${s.name}?`, html: `<p><b>Solo de esta rúbrica</b>: se borra su ficha de «${esc(f.name)}» y no vuelve a aparecer aquí.</p>
+    <p><b>De todo el curso</b>: también sale de la lista de ${esc(course)} y se borran sus fichas sin evaluar en las demás rúbricas, por ejemplo si se cambió de colegio.${others ? ` Sus ${plural(others, 'evaluación hecha en otra rúbrica se conserva', 'evaluaciones hechas en otras rúbricas se conservan')}.` : ''}</p>`,
+    buttons: [CANCEL, { label: 'Quitar de todo el curso', value: 'course', cls: 'danger' }, { label: 'Quitar solo de esta rúbrica', value: 'one', cls: 'danger fill' }] });
+  if (!v) return;
+  const before = clone(c);
   f.students = f.students.filter(x => x.id !== id);
+  f.excluded = [...new Set([...(f.excluded || []), k])];
+  if (v === 'course') {
+    c.roster = (c.roster || []).filter(n => normName(n) !== k);
+    c.hidden = [...new Set([...(c.hidden || []), k])];
+    c.rubrics.forEach(x => { x.students = x.students.filter(y => !(normName(y.name) === k && isBlank(y))); });
+  }
   await persist();
-  if (d.id === id) { d.id = null; markDirty(); }
+  // Si era la ficha abierta, se pasa a la siguiente (no queda en pantalla para volver a guardarse)
+  if (d.id === id || (!d.id && normName(d.name) === k)) {
+    const next = sortedStudents()[0];
+    if (next) { d = clone(next); if (isBlank(next)) { const r = normRubric(clone(f.template)); d.rubric = r; d.scores = r.rows.map(() => null); } }
+    else d = freshDraft();
+    savedAt = null; curRow = 0; setDirty(false); renderSheet();
+  }
   renderCourses(); renderStudents(); updateStatus(); renderBackupHint();
-  toast(`Se eliminó a ${s.name}`, { action: { label: 'Deshacer', run: async () => { f.students.push(backup); await persist(); renderCourses(); renderStudents(); renderBackupHint(); toast('Evaluación recuperada'); } } });
+  toast(v === 'course' ? `${s.name} salió del curso ${course}` : `Se quitó a ${s.name} de «${f.name}»`, { action: { label: 'Deshacer', run: async () => {
+    const cn = Object.keys(db.courses).find(n => db.courses[n] === c);
+    if (!cn) return;
+    db.courses[cn] = normDB({ version: 4, courses: { x: before } }).courses.x;
+    if (before.lastRid) db.courses[cn].lastRid = before.lastRid;
+    await persist(); fixSelection(); renderCourses(); renderStudents(); renderBackupHint(); toast('Se deshizo el cambio');
+  } } });
 }
 async function newSheet(name) {
   if (!(await guard())) return;

@@ -191,3 +191,6 @@ kbd{display:inline-block;border:1px solid var(--line-2);border-bottom-width:2px;
 .item.pend .g{color:#bbb}
 .item.pend:hover{color:var(--ink)}
 #courseActions button:disabled{opacity:.4;pointer-events:none}
+
+.dlg-ta{width:100%;min-height:260px;padding:10px;border:1px solid var(--line-2);border-radius:6px;font:14px/1.5 "Segoe UI",system-ui,sans-serif;resize:vertical;user-select:text;outline:0}
+.dlg-ta:focus{border-color:var(--accent)}

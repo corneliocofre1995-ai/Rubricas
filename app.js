@@ -220,7 +220,23 @@ const openCourses = new Set();
 
 const curCourse = () => (course && db.courses[course]) || null;
 const folder = () => { const c = curCourse(); return c && rid ? c.rubrics.find(f => f.id === rid) || null : null; };
-const sortedStudents = () => [...(folder() ? folder().students : [])].sort((a, b) => byName(a.name, b.name));
+// Orden por apellido. Los nombres vienen como "Nombre(s) Apellido(s)" (o "Apellidos, Nombres").
+const PARTICLES = new Set(['de', 'del', 'la', 'las', 'los', 'le', 'van', 'von', 'da', 'di', 'mc', 'mac', 'y']);
+const FIRST2 = new Set(['maría', 'maria', 'josé', 'jose', 'juan', 'ana', 'luis', 'jesús', 'jesus', 'juan pablo', 'miguel', 'francisco']);
+const SECOND = new Set(['josé', 'jose', 'maría', 'maria', 'pablo', 'ignacio', 'ignacia', 'carlos', 'antonio', 'antonia', 'paz', 'jesús', 'jesus', 'francisco', 'francisca', 'belén', 'belen', 'luisa', 'luis', 'fernanda', 'fernando', 'josefa', 'isabel', 'elena', 'cristina', 'teresa', 'manuel', 'andrés', 'andres', 'david', 'martín', 'martin', 'tomás', 'tomas', 'esteban', 'ángel', 'angel', 'alejandro', 'alejandra', 'gabriel', 'gabriela', 'trinidad', 'jesús', 'emilia', 'florencia', 'agustín', 'agustin', 'benjamín', 'benjamin', 'vicente', 'jose', 'catalina', 'constanza', 'javiera', 'valentina', 'sofía', 'sofia', 'camila', 'paula', 'josé ignacio', 'eduardo', 'enrique', 'alberto', 'joaquín', 'joaquin', 'cristóbal', 'cristobal', 'sebastián', 'sebastian', 'renata', 'amanda', 'ignacio', 'olivia']);
+function surnameKey(name) {
+  const n = String(name || '').trim().replace(/\s+/g, ' ');
+  if (n.includes(',')) return n.split(',')[0].trim() + ' ' + n.split(',').slice(1).join(' ');
+  const w = n.split(' ');
+  if (w.length <= 1) return n;
+  let first = 1;
+  if (w.length >= 3 && FIRST2.has(w[0].toLowerCase()) && SECOND.has(w[1].toLowerCase())) first = 2;
+  else if (w.length >= 4) first = w.length - 2;           // Nombre Nombre Apellido Apellido
+  while (first > 1 && PARTICLES.has(w[first - 1].toLowerCase())) first--;   // "de la Fuente", "Le Roy"
+  return w.slice(first).join(' ') + ' ' + w.slice(0, first).join(' ');
+}
+const byStudent = (a, b) => byName(surnameKey(a), surnameKey(b)) || byName(a, b);
+const sortedStudents = () => [...(folder() ? folder().students : [])].sort((a, b) => byStudent(a.name, b.name));
 const normName = n => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
 // Nombres de todos los alumnos del curso (de todas sus rúbricas)
 function roster(c = curCourse()) {
@@ -232,7 +248,7 @@ function roster(c = curCourse()) {
 function pendingNames() {
   const f = folder(); if (!f) return [];
   const done = new Set(f.students.map(s => normName(s.name)));
-  return [...roster().entries()].filter(([k]) => !done.has(k)).map(([, v]) => v).sort(byName);
+  return [...roster().entries()].filter(([k]) => !done.has(k)).map(([, v]) => v).sort(byStudent);
 }
 function blankStudent(f, name) {
   const r = normRubric(clone(f.template));
@@ -557,7 +573,7 @@ async function courseMenu(name = course) {
 async function rosterDlg(name = course) {
   if (!name || !db.courses[name]) return toast('Primero elige un curso');
   const c = db.courses[name];
-  const current = [...roster(c).values()].sort(byName);
+  const current = [...roster(c).values()].sort(byStudent);
   let text = current.join('\n');
   const ok = await dialog({ title: `Lista de alumnos de ${name}`, wide: true,
     html: `<p>Un nombre por línea. Puedes copiar la columna de nombres desde Excel o Word y pegarla aquí (Ctrl+V). Cada rúbrica del curso tendrá una ficha con cada nombre.</p><textarea id="rosterTa" class="dlg-ta" spellcheck="false" placeholder="Abril Contreras&#10;Agustina Le Roy&#10;Ámbar Contreras">${esc(text)}</textarea><p id="rosterCount" style="color:var(--muted);font-size:12.5px"></p>`,
@@ -748,7 +764,7 @@ async function courseSummary() {
   const c = curCourse(); if (!c) return toast('Primero elige un curso');
   const folders = [...c.rubrics].filter(f => f.students.some(s => !isBlank(s))).sort((a, b) => byName(a.name, b.name));
   if (!folders.length) return toast('El curso no tiene alumnos evaluados');
-  const names = [...roster().entries()].sort((a, b) => byName(a[1], b[1]));
+  const names = [...roster().entries()].sort((a, b) => byStudent(a[1], b[1]));
   const cell = (f, k) => { const s = f.students.filter(x => normName(x.name) === k && !isBlank(x)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]; return s ? { s, n: round1(calc(s.rubric, s.scores).nota) } : null; };
   const rows = names.map(([k, label]) => { const cells = folders.map(f => cell(f, k)); const got = cells.filter(Boolean); return { label, cells, avg: got.length ? got.reduce((a, x) => a + x.n, 0) / got.length : null }; });
   const colAvg = folders.map((f, j) => { const v = rows.map(r => r.cells[j]).filter(Boolean); return v.length ? v.reduce((a, x) => a + x.n, 0) / v.length : null; });
